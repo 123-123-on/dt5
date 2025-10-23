@@ -4,14 +4,15 @@ import sqlite3
 import json
 import requests
 import os
-from datetime import datetime, date
-from database import init_database, insert_default_data
+from datetime import datetime, date, timedelta
+from database import init_database, insert_default_data, migrate_database
 
 app = Flask(__name__)
 CORS(app)
 
 # 初始化数据库
 init_database()
+migrate_database()  # 迁移数据库添加时间字段
 insert_default_data()
 
 def get_db_connection():
@@ -436,6 +437,164 @@ def search_tasks():
         })
     
     return jsonify(search_results)
+
+# 日历周视图相关API
+@app.route('/api/calendar/week')
+def get_calendar_week():
+    """获取周视图日历数据"""
+    try:
+        # 获取查询参数
+        week_start = request.args.get('week_start')
+        if not week_start:
+            # 默认为本周开始
+            today = date.today()
+            days_since_monday = today.weekday()
+            week_start = (today - timedelta(days=days_since_monday)).isoformat()
+        
+        week_start_date = date.fromisoformat(week_start)
+        week_end_date = week_start_date + timedelta(days=6)
+        
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # 获取指定周的任务
+        cursor.execute('''
+            SELECT t.id, t.title, t.description, t.completed, t.priority,
+                   t.due_date, t.start_time, t.end_time, t.list_id, t.is_important,
+                   tl.name as list_name, tl.icon as list_icon, tl.color as list_color
+            FROM tasks t
+            LEFT JOIN task_lists tl ON t.list_id = tl.id
+            WHERE t.due_date BETWEEN ? AND ?
+            ORDER BY t.due_date, t.start_time, t.is_important DESC
+        ''', (week_start_date.isoformat(), week_end_date.isoformat()))
+        
+        tasks = cursor.fetchall()
+        conn.close()
+        
+        # 构建周数据结构
+        week_data = {
+            'week_start': week_start_date.isoformat(),
+            'week_end': week_end_date.isoformat(),
+            'days': []
+        }
+        
+        # 初始化一周的每一天
+        for i in range(7):
+            current_date = week_start_date + timedelta(days=i)
+            week_data['days'].append({
+                'date': current_date.isoformat(),
+                'day_name': current_date.strftime('%A'),
+                'tasks': []
+            })
+        
+        # 将任务分配到对应的日期
+        for task in tasks:
+            task_date = date.fromisoformat(task['due_date']) if task['due_date'] else None
+            if task_date:
+                day_index = (task_date - week_start_date).days
+                if 0 <= day_index < 7:
+                    task_data = {
+                        'id': task['id'],
+                        'title': task['title'],
+                        'description': task['description'],
+                        'completed': bool(task['completed']),
+                        'priority': task['priority'],
+                        'start_time': task['start_time'],
+                        'end_time': task['end_time'],
+                        'list_id': task['list_id'],
+                        'is_important': bool(task['is_important']),
+                        'list_name': task['list_name'],
+                        'list_icon': task['list_icon'],
+                        'list_color': task['list_color']
+                    }
+                    week_data['days'][day_index]['tasks'].append(task_data)
+        
+        return jsonify(week_data)
+        
+    except Exception as e:
+        print(f"获取周视图数据错误: {e}")
+        return jsonify({'error': '获取周视图数据失败'}), 500
+
+@app.route('/api/tasks/<int:task_id>/time', methods=['PUT'])
+def update_task_time(task_id):
+    """更新任务时间"""
+    try:
+        data = request.get_json()
+        
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        # 更新任务时间
+        cursor.execute('''
+            UPDATE tasks 
+            SET start_time = ?, end_time = ?, due_date = ?, updated_at = ?
+            WHERE id = ?
+        ''', (
+            data.get('start_time'),
+            data.get('end_time'),
+            data.get('due_date'),
+            datetime.now().isoformat(),
+            task_id
+        ))
+        
+        conn.commit()
+        conn.close()
+        
+        return jsonify({'success': True})
+        
+    except Exception as e:
+        print(f"更新任务时间错误: {e}")
+        return jsonify({'error': '更新任务时间失败'}), 500
+
+@app.route('/api/tasks/batch', methods=['POST'])
+def batch_update_tasks():
+    """批量更新任务"""
+    try:
+        data = request.get_json()
+        updates = data.get('updates', [])
+        
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        
+        success_count = 0
+        for update in updates:
+            task_id = update.get('id')
+            if not task_id:
+                continue
+            
+            # 构建更新字段
+            update_fields = []
+            update_values = []
+            
+            for field in ['title', 'description', 'priority', 'due_date', 
+                         'start_time', 'end_time', 'list_id', 'completed', 'is_important']:
+                if field in update:
+                    update_fields.append(f"{field} = ?")
+                    update_values.append(update[field])
+            
+            if update_fields:
+                update_fields.append("updated_at = ?")
+                update_values.append(datetime.now().isoformat())
+                update_values.append(task_id)
+                
+                cursor.execute(f'''
+                    UPDATE tasks 
+                    SET {', '.join(update_fields)}
+                    WHERE id = ?
+                ''', update_values)
+                success_count += 1
+        
+        conn.commit()
+        conn.close()
+        
+        return jsonify({
+            'success': True,
+            'updated_count': success_count
+        })
+        
+    except Exception as e:
+        print(f"批量更新任务错误: {e}")
+        return jsonify({'error': '批量更新失败'}), 500
 
 # AI助手相关API
 def load_ai_config():

@@ -14,6 +14,13 @@ let isDragging = false;
 let dragOffset = { x: 0, y: 0 };
 let aiButtonPosition = { x: 0, y: 0 }; // 存储按钮位置
 
+// 日历周视图相关变量
+let currentWeekStart = null;
+let calendarViewMode = 'timeline'; // 'timeline' 或 'grid'
+let weekTasks = [];
+let draggedTask = null;
+let calendarDropZone = null;
+
 // 页面加载完成后初始化
 document.addEventListener('DOMContentLoaded', function() {
     initializeApp();
@@ -753,7 +760,7 @@ function applyTheme(theme) {
 
 // 显示页面
 function showPage(pageId) {
-    const pages = ['tasksList', 'searchResults'];
+    const pages = ['tasksList', 'searchResults', 'calendarWeekView'];
     pages.forEach(id => {
         const page = document.getElementById(id);
         if (id === pageId) {
@@ -941,6 +948,9 @@ function handleMoreAction(action) {
     toggleMoreMenu(); // 关闭菜单
     
     switch (action) {
+        case 'calendar_week':
+            showCalendarWeekView();
+            break;
         case 'import':
             showNotification('导入任务功能开发中...', 'info');
             break;
@@ -1592,30 +1602,6 @@ function resetAIPosition() {
     localStorage.removeItem('aiButtonPosition');
 }
 
-// 修改更多菜单，添加AI配置选项
-function handleMoreAction(action) {
-    toggleMoreMenu(); // 关闭菜单
-    
-    switch (action) {
-        case 'import':
-            showNotification('导入任务功能开发中...', 'info');
-            break;
-        case 'export':
-            showNotification('导出任务功能开发中...', 'info');
-            break;
-        case 'ai_config':
-            showAIConfigModal();
-            break;
-        case 'settings':
-            showNotification('设置功能开发中...', 'info');
-            break;
-        case 'about':
-            showNotification('Microsoft To Do 克隆版本 v1.0', 'info');
-            break;
-        default:
-            showNotification('功能开发中...', 'info');
-    }
-}
 
 // 移动端功能相关函数
 function initializeMobileFeatures() {
@@ -1998,3 +1984,417 @@ mobileDeleteBtnStyle.textContent = `
     }
 `;
 document.head.appendChild(mobileDeleteBtnStyle);
+
+// 日历周视图相关功能
+async function showCalendarWeekView() {
+    try {
+        // 隐藏其他页面
+        document.getElementById('tasksList').classList.add('hidden');
+        document.getElementById('searchResults').classList.add('hidden');
+        document.getElementById('calendarWeekView').classList.remove('hidden');
+        
+        // 更新页面标题
+        updatePageHeader('日历周视图', '在周视图时间轴上轻松安排日程');
+        
+        // 初始化周视图
+        if (!currentWeekStart) {
+            currentWeekStart = getWeekStart(new Date());
+        }
+        
+        // 默认显示时间轴视图
+        calendarViewMode = 'timeline';
+        updateCalendarViewButtons();
+        
+        // 加载周数据
+        await loadCalendarWeek();
+        
+        // 渲染日历视图
+        renderCalendarView();
+        
+    } catch (error) {
+        console.error('显示日历周视图失败:', error);
+        showNotification('加载日历视图失败', 'error');
+    }
+}
+
+// 获取周开始日期（周一）
+function getWeekStart(date) {
+    const d = new Date(date);
+    const day = d.getDay();
+    const diff = d.getDate() - day + (day === 0 ? -6 : 1); // 调整为周一开始
+    return new Date(d.setDate(diff));
+}
+
+// 格式化日期为ISO字符串
+function formatDateToISO(date) {
+    return date.toISOString().split('T')[0];
+}
+
+// 加载周数据
+async function loadCalendarWeek() {
+    try {
+        const weekStartStr = formatDateToISO(currentWeekStart);
+        const response = await fetch(`/api/calendar/week?week_start=${weekStartStr}`);
+        const data = await response.json();
+        
+        weekTasks = data.days || [];
+        updateWeekTitle();
+        
+    } catch (error) {
+        console.error('加载周数据失败:', error);
+        showNotification('加载周数据失败', 'error');
+    }
+}
+
+// 更新周标题
+function updateWeekTitle() {
+    const weekEnd = new Date(currentWeekStart);
+    weekEnd.setDate(weekEnd.getDate() + 6);
+    
+    const startDate = currentWeekStart.toLocaleDateString('zh-CN', { 
+        month: 'short', 
+        day: 'numeric' 
+    });
+    const endDate = weekEnd.toLocaleDateString('zh-CN', { 
+        month: 'short', 
+        day: 'numeric' 
+    });
+    
+    const today = new Date();
+    const isCurrentWeek = today >= currentWeekStart && today <= weekEnd;
+    
+    const title = isCurrentWeek ? '本周' : `${startDate} - ${endDate}`;
+    document.getElementById('weekTitle').textContent = title;
+}
+
+// 渲染日历视图
+function renderCalendarView() {
+    if (calendarViewMode === 'timeline') {
+        renderTimelineView();
+    } else {
+        renderGridView();
+    }
+}
+
+// 渲染时间轴视图
+function renderTimelineView() {
+    const container = document.getElementById('timelineContainer');
+    container.innerHTML = '';
+    
+    // 创建时间标签
+    const timeLabels = document.createElement('div');
+    timeLabels.className = 'calendar-time-labels';
+    
+    for (let hour = 0; hour < 24; hour++) {
+        const timeLabel = document.createElement('div');
+        timeLabel.className = 'calendar-time-label';
+        timeLabel.textContent = `${hour.toString().padStart(2, '0')}:00`;
+        timeLabels.appendChild(timeLabel);
+    }
+    
+    // 创建日期列容器
+    const dayColumnsContainer = document.createElement('div');
+    dayColumnsContainer.style.display = 'flex';
+    dayColumnsContainer.style.flex = '1';
+    
+    const weekDays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+    const today = formatDateToISO(new Date());
+    
+    for (let dayIndex = 0; dayIndex < 7; dayIndex++) {
+        const currentDate = new Date(currentWeekStart);
+        currentDate.setDate(currentDate.getDate() + dayIndex);
+        const dateStr = formatDateToISO(currentDate);
+        const isToday = dateStr === today;
+        
+        const dayColumn = document.createElement('div');
+        dayColumn.className = 'calendar-day-column';
+        dayColumn.dataset.date = dateStr;
+        
+        // 日期头部
+        const dayHeader = document.createElement('div');
+        dayHeader.className = `calendar-day-header ${isToday ? 'calendar-day-today' : ''}`;
+        dayHeader.innerHTML = `
+            <div>${weekDays[dayIndex]}</div>
+            <div style="font-size: 12px; font-weight: normal;">${currentDate.getDate()}</div>
+        `;
+        dayColumn.appendChild(dayHeader);
+        
+        // 时间槽容器
+        const timeSlots = document.createElement('div');
+        timeSlots.className = 'calendar-time-slots';
+        timeSlots.style.position = 'relative';
+        
+        for (let hour = 0; hour < 24; hour++) {
+            const timeSlot = document.createElement('div');
+            timeSlot.className = 'calendar-time-slot';
+            timeSlot.dataset.hour = hour;
+            timeSlot.dataset.date = dateStr;
+            
+            // 添加拖放事件
+            timeSlot.addEventListener('dragover', handleCalendarDragOver);
+            timeSlot.addEventListener('drop', handleCalendarDrop);
+            timeSlot.addEventListener('dragleave', handleCalendarDragLeave);
+            
+            timeSlots.appendChild(timeSlot);
+        }
+        
+        // 添加任务块
+        const dayTasks = weekTasks[dayIndex]?.tasks || [];
+        dayTasks.forEach(task => {
+            const taskBlock = createCalendarTaskBlock(task);
+            timeSlots.appendChild(taskBlock);
+        });
+        
+        dayColumn.appendChild(timeSlots);
+        dayColumnsContainer.appendChild(dayColumn);
+    }
+    
+    container.appendChild(timeLabels);
+    container.appendChild(dayColumnsContainer);
+}
+
+// 渲染宫格视图
+function renderGridView() {
+    const container = document.getElementById('gridContainer');
+    container.innerHTML = '';
+    
+    const weekDays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+    const today = formatDateToISO(new Date());
+    
+    for (let dayIndex = 0; dayIndex < 7; dayIndex++) {
+        const currentDate = new Date(currentWeekStart);
+        currentDate.setDate(currentDate.getDate() + dayIndex);
+        const dateStr = formatDateToISO(currentDate);
+        const isToday = dateStr === today;
+        
+        const gridDay = document.createElement('div');
+        gridDay.className = 'calendar-grid-day';
+        
+        // 日期头部
+        const dayHeader = document.createElement('div');
+        dayHeader.className = `calendar-grid-day-header ${isToday ? 'calendar-grid-day-today' : ''}`;
+        dayHeader.innerHTML = `
+            <div>${weekDays[dayIndex]} ${currentDate.getDate()}</div>
+        `;
+        gridDay.appendChild(dayHeader);
+        
+        // 任务列表
+        const tasksContainer = document.createElement('div');
+        tasksContainer.className = 'calendar-grid-tasks';
+        
+        const dayTasks = weekTasks[dayIndex]?.tasks || [];
+        dayTasks.forEach(task => {
+            const taskElement = createCalendarGridTask(task);
+            tasksContainer.appendChild(taskElement);
+        });
+        
+        if (dayTasks.length === 0) {
+            const emptyMessage = document.createElement('div');
+            emptyMessage.className = 'text-gray-400 text-sm text-center py-4';
+            emptyMessage.textContent = '暂无任务';
+            tasksContainer.appendChild(emptyMessage);
+        }
+        
+        gridDay.appendChild(tasksContainer);
+        container.appendChild(gridDay);
+    }
+}
+
+// 创建日历任务块（时间轴视图）
+function createCalendarTaskBlock(task) {
+    const taskBlock = document.createElement('div');
+    taskBlock.className = `calendar-task-block priority-${task.priority} ${task.completed ? 'completed' : ''}`;
+    taskBlock.dataset.taskId = task.id;
+    taskBlock.draggable = true;
+    
+    // 计算位置和高度
+    const startHour = task.start_time ? parseInt(task.start_time.split(':')[0]) : 9;
+    const endHour = task.end_time ? parseInt(task.end_time.split(':')[0]) : startHour + 1;
+    const height = Math.max((endHour - startHour) * 60, 40); // 最小高度40px
+    
+    taskBlock.style.top = `${startHour * 60}px`;
+    taskBlock.style.height = `${height}px`;
+    
+    taskBlock.innerHTML = `
+        <div class="calendar-task-time">${task.start_time || '全天'}</div>
+        <div class="calendar-task-title">${task.title}</div>
+    `;
+    
+    // 添加拖拽事件
+    taskBlock.addEventListener('dragstart', handleTaskDragStart);
+    taskBlock.addEventListener('dragend', handleTaskDragEnd);
+    
+    // 添加点击事件
+    taskBlock.addEventListener('click', () => editTask(task.id));
+    
+    return taskBlock;
+}
+
+// 创建日历任务（宫格视图）
+function createCalendarGridTask(task) {
+    const taskElement = document.createElement('div');
+    taskElement.className = `calendar-grid-task priority-${task.priority} ${task.completed ? 'completed' : ''}`;
+    taskElement.dataset.taskId = task.id;
+    
+    taskElement.innerHTML = `
+        ${task.start_time ? `<div class="calendar-grid-task-time">${task.start_time}</div>` : ''}
+        <div class="calendar-grid-task-title">${task.title}</div>
+    `;
+    
+    // 添加点击事件
+    taskElement.addEventListener('click', () => editTask(task.id));
+    
+    return taskElement;
+}
+
+// 切换日历视图模式
+function switchCalendarView(mode) {
+    calendarViewMode = mode;
+    updateCalendarViewButtons();
+    renderCalendarView();
+}
+
+// 更新视图按钮状态
+function updateCalendarViewButtons() {
+    const timelineBtn = document.getElementById('timelineViewBtn');
+    const gridBtn = document.getElementById('gridViewBtn');
+    
+    if (calendarViewMode === 'timeline') {
+        timelineBtn.classList.add('active');
+        gridBtn.classList.remove('active');
+    } else {
+        timelineBtn.classList.remove('active');
+        gridBtn.classList.add('active');
+    }
+}
+
+// 周导航功能
+function previousWeek() {
+    currentWeekStart.setDate(currentWeekStart.getDate() - 7);
+    loadCalendarWeek().then(() => {
+        renderCalendarView();
+    });
+}
+
+function nextWeek() {
+    currentWeekStart.setDate(currentWeekStart.getDate() + 7);
+    loadCalendarWeek().then(() => {
+        renderCalendarView();
+    });
+}
+
+function goToToday() {
+    currentWeekStart = getWeekStart(new Date());
+    loadCalendarWeek().then(() => {
+        renderCalendarView();
+    });
+}
+
+// 拖拽功能
+function handleTaskDragStart(e) {
+    draggedTask = e.target;
+    e.target.classList.add('dragging');
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/html', e.target.innerHTML);
+}
+
+function handleTaskDragEnd(e) {
+    e.target.classList.remove('dragging');
+    draggedTask = null;
+    
+    // 清除所有拖放区域的高亮
+    document.querySelectorAll('.calendar-drop-zone').forEach(zone => {
+        zone.remove();
+    });
+}
+
+function handleCalendarDragOver(e) {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    
+    // 创建或更新拖放区域
+    const timeSlot = e.target.closest('.calendar-time-slot');
+    if (timeSlot) {
+        showDropZone(timeSlot);
+    }
+}
+
+function handleCalendarDragLeave(e) {
+    // 检查是否离开了时间槽
+    const timeSlot = e.target.closest('.calendar-time-slot');
+    if (!timeSlot || !timeSlot.contains(e.relatedTarget)) {
+        hideDropZone(timeSlot);
+    }
+}
+
+function handleCalendarDrop(e) {
+    e.preventDefault();
+    
+    const timeSlot = e.target.closest('.calendar-time-slot');
+    if (timeSlot && draggedTask) {
+        const taskId = parseInt(draggedTask.dataset.taskId);
+        const newDate = timeSlot.dataset.date;
+        const newHour = parseInt(timeSlot.dataset.hour);
+        
+        // 更新任务时间
+        updateTaskTime(taskId, newDate, newHour);
+    }
+    
+    hideDropZone(timeSlot);
+}
+
+// 显示拖放区域
+function showDropZone(timeSlot) {
+    hideDropZone(); // 先清除其他区域
+    
+    const dropZone = document.createElement('div');
+    dropZone.className = 'calendar-drop-zone active';
+    dropZone.style.position = 'absolute';
+    dropZone.style.top = '0';
+    dropZone.style.left = '0';
+    dropZone.style.right = '0';
+    dropZone.style.bottom = '0';
+    
+    timeSlot.style.position = 'relative';
+    timeSlot.appendChild(dropZone);
+    calendarDropZone = dropZone;
+}
+
+// 隐藏拖放区域
+function hideDropZone() {
+    if (calendarDropZone) {
+        calendarDropZone.remove();
+        calendarDropZone = null;
+    }
+}
+
+// 更新任务时间
+async function updateTaskTime(taskId, newDate, newHour) {
+    try {
+        const startTime = `${newHour.toString().padStart(2, '0')}:00`;
+        const endTime = `${(newHour + 1).toString().padStart(2, '0')}:00`;
+        
+        const response = await fetch(`/api/tasks/${taskId}/time`, {
+            method: 'PUT',
+            headers: {
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+                due_date: newDate,
+                start_time: startTime,
+                end_time: endTime
+            })
+        });
+        
+        if (response.ok) {
+            showNotification('任务时间已更新');
+            await loadCalendarWeek();
+            renderCalendarView();
+        } else {
+            throw new Error('更新失败');
+        }
+    } catch (error) {
+        console.error('更新任务时间失败:', error);
+        showNotification('更新任务时间失败', 'error');
+    }
+}

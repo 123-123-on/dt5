@@ -2,6 +2,30 @@ import sqlite3
 import json
 from datetime import datetime, date
 
+def migrate_database():
+    """迁移数据库，添加新的时间字段"""
+    conn = sqlite3.connect('settings.db')
+    cursor = conn.cursor()
+    
+    try:
+        # 检查是否已经有start_time字段
+        cursor.execute("PRAGMA table_info(tasks)")
+        columns = [column[1] for column in cursor.fetchall()]
+        
+        if 'start_time' not in columns:
+            # 添加新的时间字段
+            cursor.execute('ALTER TABLE tasks ADD COLUMN start_time TIME')
+            cursor.execute('ALTER TABLE tasks ADD COLUMN end_time TIME')
+            conn.commit()
+            print("数据库迁移完成：添加了start_time和end_time字段")
+        else:
+            print("数据库已是最新版本")
+            
+    except sqlite3.OperationalError as e:
+        print(f"数据库迁移失败: {e}")
+    finally:
+        conn.close()
+
 def init_database():
     """初始化SQLite数据库"""
     conn = sqlite3.connect('settings.db')
@@ -20,6 +44,8 @@ def init_database():
             completed BOOLEAN DEFAULT 0,
             priority TEXT DEFAULT 'medium',
             due_date DATE,
+            start_time TIME,
+            end_time TIME,
             list_id INTEGER,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
